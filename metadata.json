@@ -1,0 +1,6 @@
+{
+  "name": "Fantasy Character Creator",
+  "description": "A single-page fantasy character creator that generates unique character names and RPG classes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

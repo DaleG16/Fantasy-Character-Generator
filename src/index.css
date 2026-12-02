@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: "EB Garamond", Georgia, "Times New Roman", serif;
+    background-color: #100c09;
+    color: #efe4d2;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+.font-display {
+  font-family: "Cinzel", Georgia, "Times New Roman", serif;
+}
+
+.font-name-engraved {
+  font-family: "Cinzel Decorative", "Cinzel", Georgia, serif;
+}
+
+/* Candlelit espresso/charcoal workbench backdrop with subtle leather-parchment grain and edge vignette */
+.alchemist-backdrop {
+  background-color: #0e0a08;
+  background-image:
+    radial-gradient(circle at 50% 34%, rgba(214, 140, 58, 0.14) 0%, rgba(74, 47, 27, 0.16) 36%, rgba(11, 8, 6, 0.88) 78%, #070504 100%),
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 224, 178, 0.015) 0px,
+      rgba(255, 224, 178, 0.015) 1px,
+      transparent 1px,
+      transparent 5px
+    ),
+    repeating-linear-gradient(
+      0deg,
+      rgba(0, 0, 0, 0.14) 0px,
+      rgba(0, 0, 0, 0.14) 2px,
+      transparent 2px,
+      transparent 7px
+    );
+}
+
+/* Subtle inline SVG fractal noise grain overlay (zero external network assets) */
+.alchemist-grain {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.14'/%3E%3C/svg%3E");
+}
+
+/* Weathered vellum / potion-label card texture */
+.alchemist-vellum {
+  background-color: #1f1712;
+  background-image:
+    radial-gradient(circle at 18% 15%, rgba(218, 160, 88, 0.08) 0%, transparent 55%),
+    radial-gradient(circle at 85% 88%, rgba(120, 62, 26, 0.12) 0%, transparent 50%),
+    linear-gradient(158deg, #271d16 0%, #1d1510 56%, #16100c 100%);
+}
+
+/* Ornate brass alchemical medallion bezel */
+.alchemist-medallion {
+  background: conic-gradient(
+    from 35deg,
+    #4c331c,
+    #8c5e2c,
+    #352314,
+    #a87439,
+    #4c331c,
+    #784f24,
+    #352314,
+    #4c331c
+  );
+  box-shadow:
+    0 18px 40px rgba(0, 0, 0, 0.72),
+    0 0 28px rgba(196, 126, 48, 0.14),
+    inset 0 1px 2px rgba(255, 224, 174, 0.45),
+    inset 0 -2px 5px rgba(0, 0, 0, 0.75);
+}
+
+@keyframes characterFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-character-in {
+  animation: characterFadeIn 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-character-in {
+    animation: none;
+  }
+}
