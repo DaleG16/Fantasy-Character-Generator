@@ -198,33 +198,50 @@ function saveDeckToStorage(deck: SavedCharacter[]): void {
   }
 }
 
-// Calls the backend portrait endpoint so Gemini image generation runs server-side.
-async function fetchCharacterPortrait(
+// Class-specific visual gear and aesthetic cues for fantasy RPG portrait prompts.
+const CLASS_VISUAL_DETAILS: Record<string, string> = {
+  Mage: 'flowing arcane robes, glowing runic staff, swirling spell embers',
+  Rogue: 'dark fitted leather armor, shadowed cowl hood, twin curved daggers',
+  Warrior: 'battle-worn steel plate armor, fur-trimmed pauldrons, heavy broadsword',
+  Cleric: 'gilded ceremonial vestments, sun-emblem tabard, radiant golden mace',
+  Ranger: 'weathered forest cloak, studded leather jerkin, carved recurve bow',
+  Paladin: 'gleaming silver-and-gold plate armor, sacred tabard, ornate warhammer',
+  Necromancer: 'obsidian robes with bone talismans, skull-crowned staff, pale spectral mist',
+  Bard: 'embroidered velvet doublet, feathered cap, ornate wooden lute',
+  Warlock: 'dark high-collared mantle, floating glowing eldritch sigils, pact tome',
+  Druid: 'moss-and-bark layered tunic, antlered mantle, gnarled staff blooming with leaves',
+};
+
+const PORTRAIT_LIGHTING_VARIATIONS: string[] = [
+  'three-quarter bust pose, warm torchlight rim lighting, confident expression',
+  'front-facing heroic bust pose, cool moonlight highlights, fierce determined gaze',
+  'angled stance, dramatic violet and gold backlight, wind-swept cloak',
+  'slight profile turn, crisp studio key light, calm stoic expression',
+  'dynamic low-angle bust framing, glowing magical embers, intense focus',
+];
+
+// Builds a Pollinations.ai image URL using the character's visual description.
+function buildPollinationsPortraitUrl(
   character: Character,
   variation: number,
-): Promise<string> {
-  const response = await fetch('/api/portrait', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      name: character.name,
-      characterClass: character.characterClass,
-      variation,
-    }),
-  });
+  seed: number,
+): string {
+  const classGear =
+    CLASS_VISUAL_DETAILS[character.characterClass] ??
+    'distinctive fantasy adventurer attire and class weapon';
+  const lighting =
+    PORTRAIT_LIGHTING_VARIATIONS[
+      Math.abs(variation) % PORTRAIT_LIGHTING_VARIATIONS.length
+    ];
 
-  const payload = (await response.json().catch(() => ({}))) as {
-    imageUrl?: string;
-    error?: string;
-  };
+  const prompt = [
+    `fantasy RPG portrait of ${character.name} the ${character.characterClass}`,
+    `wearing ${classGear}`,
+    lighting,
+    'digital painting style, detailed lighting, centered bust composition, dark atmospheric background, no text',
+  ].join(', ');
 
-  if (!response.ok || !payload.imageUrl) {
-    throw new Error(
-      payload.error ?? 'Failed to generate character portrait. Please try again.',
-    );
-  }
-
-  return payload.imageUrl;
+  return `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=512&height=512&seed=${seed}&nologo=true`;
 }
 
 // Calls the backend backstory endpoint so Gemini text generation runs server-side.
@@ -263,6 +280,8 @@ interface PlayerCardProps {
   portraitUrl: string | null;
   isPortraitLoading: boolean;
   portraitError: string | null;
+  onPortraitLoad: (loadedUrl: string) => void;
+  onPortraitError: (failedUrl: string) => void;
   backstoryText: string | null;
   isBackstoryLoading: boolean;
   backstoryError: string | null;
@@ -275,6 +294,8 @@ function PlayerCard({
   portraitUrl,
   isPortraitLoading,
   portraitError,
+  onPortraitLoad,
+  onPortraitError,
   backstoryText,
   isBackstoryLoading,
   backstoryError,
@@ -292,10 +313,15 @@ function PlayerCard({
             <div className="relative h-full w-full rounded-full overflow-hidden bg-[#120d0a] border border-[#b87d3b]/45 shadow-[inset_0_6px_18px_rgba(0,0,0,0.85)] flex items-center justify-center">
               {portraitUrl ? (
                 <img
+                  key={portraitUrl}
                   src={portraitUrl}
                   alt={`Portrait of ${character.name} the ${character.characterClass}`}
                   referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover animate-character-in"
+                  onLoad={() => onPortraitLoad(portraitUrl)}
+                  onError={() => onPortraitError(portraitUrl)}
+                  className={`h-full w-full object-cover transition-opacity duration-300 ${
+                    isPortraitLoading ? 'opacity-0' : 'opacity-100 animate-character-in'
+                  }`}
                 />
               ) : (
                 !isPortraitLoading && (
@@ -561,31 +587,27 @@ export default function App() {
     setIsBackstoryLoading(false);
   }
 
-  async function requestPortrait(targetCharacter: Character, variation: number) {
-    const requestId = ++portraitRequestIdRef.current;
-    setIsPortraitLoading(true);
+  function requestPortrait(targetCharacter: Character, variation: number) {
+    portraitRequestIdRef.current += 1;
+    const seed = Math.floor(Math.random() * 1_000_000_000);
+    const nextUrl = buildPollinationsPortraitUrl(targetCharacter, variation, seed);
     setPortraitError(null);
+    setIsPortraitLoading(true);
+    setPortraitUrl(nextUrl);
+  }
 
-    try {
-      const nextUrl = await fetchCharacterPortrait(targetCharacter, variation);
-      if (portraitRequestIdRef.current !== requestId) {
-        return;
-      }
-      setPortraitUrl(nextUrl);
-    } catch (error) {
-      if (portraitRequestIdRef.current !== requestId) {
-        return;
-      }
-      // Keep the previous portrait visible if one already exists when an error occurs.
-      const message =
-        error instanceof Error
-          ? error.message
-          : 'Could not generate portrait. Please try again.';
-      setPortraitError(message);
-    } finally {
-      if (portraitRequestIdRef.current === requestId) {
-        setIsPortraitLoading(false);
-      }
+  function handlePortraitLoad(loadedUrl: string) {
+    if (loadedUrl === portraitUrl) {
+      setIsPortraitLoading(false);
+      setPortraitError(null);
+    }
+  }
+
+  function handlePortraitError(failedUrl: string) {
+    if (failedUrl === portraitUrl) {
+      setIsPortraitLoading(false);
+      setPortraitUrl(null);
+      setPortraitError('Could not load portrait image. Please try again.');
     }
   }
 
@@ -594,7 +616,7 @@ export default function App() {
       return;
     }
     portraitVariationRef.current = 0;
-    void requestPortrait(character, portraitVariationRef.current);
+    requestPortrait(character, portraitVariationRef.current);
   }
 
   function handleRegeneratePortrait() {
@@ -603,7 +625,7 @@ export default function App() {
     }
     // Advance the variation seed so regeneration selects a different pose/lighting prompt.
     portraitVariationRef.current += 1;
-    void requestPortrait(character, portraitVariationRef.current);
+    requestPortrait(character, portraitVariationRef.current);
   }
 
   async function handleGenerateBackstory() {
@@ -731,6 +753,8 @@ export default function App() {
           portraitUrl={portraitUrl}
           isPortraitLoading={isPortraitLoading}
           portraitError={portraitError}
+          onPortraitLoad={handlePortraitLoad}
+          onPortraitError={handlePortraitError}
           backstoryText={backstoryText}
           isBackstoryLoading={isBackstoryLoading}
           backstoryError={backstoryError}

@@ -13,52 +13,6 @@ const PORT = 3000;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Class-specific visual gear and silhouette cues so every portrait matches its RPG class.
-const CLASS_VISUAL_DETAILS: Record<string, string> = {
-  Mage: 'flowing arcane robes, glowing runic staff, swirling spell embers around one hand',
-  Rogue: 'dark fitted leather armor, shadowed cowl hood, twin curved daggers',
-  Warrior: 'battle-worn steel plate armor, fur-trimmed pauldrons, heavy broadsword over the shoulder',
-  Cleric: 'gilded ceremonial vestments, sun-emblem tabard, radiant golden mace',
-  Ranger: 'weathered forest cloak, studded leather jerkin, carved recurve bow and quiver',
-  Paladin: 'gleaming silver-and-gold plate armor, sacred tabard, ornate warhammer',
-  Necromancer: 'tattered obsidian robes trimmed with bone talismans, skull-crowned staff, pale spectral mist',
-  Bard: 'embroidered velvet doublet, feathered cap, ornate wooden lute slung across the chest',
-  Warlock: 'dark high-collared mantle, glowing eldritch sigils floating near the palm, pact tome',
-  Druid: 'moss-and-bark layered tunic, antlered mantle, gnarled wooden staff blooming with leaves',
-};
-
-// Visual variations cycled on regeneration so repeated requests for the same
-// character produce noticeably different compositions, lighting, and expressions.
-const PORTRAIT_STYLE_VARIATIONS: string[] = [
-  'three-quarter bust pose, warm torchlight rim lighting, confident half-smile',
-  'front-facing heroic bust pose, cool moonlight highlights from above, fierce determined gaze',
-  'angled action stance from chest up, dramatic violet and gold backlight, wind-swept cloak',
-  'slight profile turn looking toward the viewer, crisp studio key light, calm stoic expression',
-  'dynamic low-angle bust framing, glowing magical embers drifting in the air, intense focus',
-];
-
-// Builds a stylized cartoon / video game concept art portrait prompt for the character.
-export function buildPortraitPrompt(
-  character: CharacterInput,
-  variationIndex = 0,
-): string {
-  const classGear =
-    CLASS_VISUAL_DETAILS[character.characterClass] ??
-    'distinctive fantasy adventurer attire and class weapon';
-  const variation =
-    PORTRAIT_STYLE_VARIATIONS[
-      Math.abs(variationIndex) % PORTRAIT_STYLE_VARIATIONS.length
-    ];
-
-  return [
-    `Cartoon / video game concept art style character portrait of a fantasy ${character.characterClass} named ${character.name}.`,
-    `Wearing ${classGear}.`,
-    `Half-body bust framing, centered composition, ${variation}.`,
-    'Clean dark atmospheric studio background with subtle depth, crisp outlines, vibrant painted shading.',
-    'Do not include any text, letters, names, borders, or watermarks in the image.',
-  ].join(' ');
-}
-
 // Class-specific lore tones so each class produces a distinct narrative voice.
 const CLASS_LORE_TONES: Record<string, string> = {
   Mage: 'scholarly, arcane mystery, forbidden towers or volatile ley lines',
@@ -121,43 +75,135 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-function formatGeminiError(
-  error: unknown,
-  feature: 'portrait' | 'backstory' = 'portrait',
-): { status: number; message: string } {
-  const errObj = error as { status?: number; message?: string };
+function isRetryableError(error: unknown): boolean {
+  const errObj = error as { name?: string; status?: number; message?: string };
+  const status = typeof errObj?.status === 'number' ? errObj.status : 0;
+  const message = errObj?.message ?? '';
+  return (
+    errObj?.name === 'AbortError' ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    message.includes('UNAVAILABLE') ||
+    message.includes('fetch failed') ||
+    message.includes('abort')
+  );
+}
+
+async function generateBackstoryWithRetry(
+  ai: GoogleGenAI,
+  prompt: string,
+): Promise<string | undefined> {
+  const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel; timeoutMs: number }> = [
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 20000 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 15000 },
+  ];
+
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < attempts.length; attempt++) {
+    const { model, thinkingLevel, timeoutMs } = attempts[attempt];
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          abortSignal: controller.signal,
+          systemInstruction:
+            'You are a concise dark-fantasy archivist. Respond with exactly one to two evocative sentences of character origin lore, with no title or extra commentary.',
+          thinkingConfig: {
+            thinkingLevel,
+          },
+        },
+      });
+      return response.text?.trim();
+    } catch (error) {
+      lastError = error;
+      const errObj = error as { name?: string; status?: number; message?: string };
+      console.error(
+        `[backstory] attempt ${attempt + 1} (${model}) failed:`,
+        errObj?.status ?? 'no-status',
+        errObj?.name ?? '',
+        errObj?.message ?? error,
+      );
+      if (!isRetryableError(error) || attempt === attempts.length - 1) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  throw lastError;
+}
+
+function formatGeminiError(error: unknown): {
+  status: number;
+  message: string;
+  code: string;
+} {
+  const errObj = error as { name?: string; status?: number; message?: string };
   const status = typeof errObj?.status === 'number' ? errObj.status : 500;
-  const rawMessage = errObj?.message ?? `Unknown error generating ${feature}.`;
+  const rawMessage = errObj?.message ?? 'Unknown error generating backstory.';
+  const upperMessage = rawMessage.toUpperCase();
 
   if (
     status === 400 ||
+    status === 401 ||
     status === 403 ||
-    rawMessage.includes('API_KEY_INVALID') ||
-    rawMessage.includes('PERMISSION_DENIED')
+    upperMessage.includes('API_KEY_INVALID') ||
+    upperMessage.includes('API KEY NOT VALID') ||
+    upperMessage.includes('UNAUTHENTICATED') ||
+    upperMessage.includes('PERMISSION_DENIED')
   ) {
     return {
       status: 403,
+      code: 'AUTH_ERROR',
       message:
-        `Your Gemini API key could not be authorized for ${feature} generation. Please check or select a valid key in Settings > Secrets.`,
+        'Your Gemini API key could not be authorized. Please add or check a valid free-tier GEMINI_API_KEY in Settings > Secrets.',
     };
   }
 
-  if (status === 429 || rawMessage.includes('RESOURCE_EXHAUSTED')) {
+  if (status === 404 || upperMessage.includes('NOT_FOUND')) {
+    return {
+      status: 404,
+      code: 'MODEL_NOT_FOUND',
+      message:
+        'The backstory model could not be found. Please try again in a moment.',
+    };
+  }
+
+  if (status === 429 || upperMessage.includes('RESOURCE_EXHAUSTED')) {
     return {
       status: 429,
+      code: 'RATE_LIMITED',
       message:
-        feature === 'portrait'
-          ? 'Image generation quota was exceeded or requires a billing-enabled API key. Select a paid API key in Settings > Secrets to generate portraits.'
-          : 'Backstory generation quota was temporarily exceeded. Please wait a moment or check your key in Settings > Secrets.',
+        'Backstory generation quota was temporarily exceeded. Please wait a moment or check your key in Settings > Secrets.',
+    };
+  }
+
+  if (
+    errObj?.name === 'AbortError' ||
+    upperMessage.includes('ABORT') ||
+    upperMessage.includes('TIMED OUT')
+  ) {
+    return {
+      status: 504,
+      code: 'TIMEOUT',
+      message:
+        'The archives took too long to respond. Please try again.',
     };
   }
 
   return {
     status: 502,
-    message:
-      feature === 'portrait'
-        ? 'Could not conjure a portrait right now. Please try again.'
-        : 'Could not consult the archives right now. Please try again.',
+    code: `UPSTREAM_${status}`,
+    message: 'Could not consult the archives right now. Please try again.',
   };
 }
 
@@ -165,65 +211,7 @@ async function startServer() {
   const app = express();
   app.use(express.json());
 
-  app.post('/api/portrait', async (req: Request, res: Response) => {
-    const body = req.body as Partial<CharacterInput> & { variation?: unknown };
-    const name = typeof body?.name === 'string' ? body.name.trim() : '';
-    const characterClass =
-      typeof body?.characterClass === 'string' ? body.characterClass.trim() : '';
-    const variation =
-      typeof body?.variation === 'number' && Number.isFinite(body.variation)
-        ? Math.floor(body.variation)
-        : 0;
-
-    if (!name || !characterClass || name.length > 80 || characterClass.length > 40) {
-      res.status(400).json({ error: 'Valid character name and class are required.' });
-      return;
-    }
-
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error:
-          'No Gemini API key is configured. Add a billing-enabled GEMINI_API_KEY in Settings > Secrets to generate portraits.',
-      });
-      return;
-    }
-
-    const prompt = buildPortraitPrompt({ name, characterClass }, variation);
-
-    try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.1-flash-lite-image',
-        contents: {
-          parts: [{ text: prompt }],
-        },
-        config: {
-          imageConfig: {
-            aspectRatio: '1:1',
-          },
-        },
-      });
-
-      const parts = response.candidates?.[0]?.content?.parts ?? [];
-      for (const part of parts) {
-        if (part.inlineData?.data) {
-          const mimeType = part.inlineData.mimeType ?? 'image/png';
-          res.json({
-            imageUrl: `data:${mimeType};base64,${part.inlineData.data}`,
-          });
-          return;
-        }
-      }
-
-      res.status(502).json({
-        error: 'The portrait generator returned no image. Please try again.',
-      });
-    } catch (error) {
-      const formatted = formatGeminiError(error, 'portrait');
-      res.status(formatted.status).json({ error: formatted.message });
-    }
-  });
-
+  // Free-tier Gemini text generation endpoint using gemini-4-hydrogen.
   app.post('/api/backstory', async (req: Request, res: Response) => {
     const body = req.body as Partial<CharacterInput> & { variation?: unknown };
     const name = typeof body?.name === 'string' ? body.name.trim() : '';
@@ -243,7 +231,7 @@ async function startServer() {
     if (!ai) {
       res.status(503).json({
         error:
-          'No Gemini API key is configured. Add a GEMINI_API_KEY in Settings > Secrets to generate backstories.',
+          'No Gemini API key is configured. Add a free-tier GEMINI_API_KEY in Settings > Secrets to generate backstories.',
       });
       return;
     }
@@ -251,19 +239,7 @@ async function startServer() {
     const prompt = buildBackstoryPrompt({ name, characterClass }, variation);
 
     try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'You are a concise dark-fantasy archivist. Respond with exactly one to two evocative sentences of character origin lore, with no title or extra commentary.',
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
-          },
-        },
-      });
-
-      const backstory = response.text?.trim();
+      const backstory = await generateBackstoryWithRetry(ai, prompt);
       if (!backstory) {
         res.status(502).json({
           error: 'The archives returned no backstory. Please try again.',
@@ -273,7 +249,7 @@ async function startServer() {
 
       res.json({ backstory });
     } catch (error) {
-      const formatted = formatGeminiError(error, 'backstory');
+      const formatted = formatGeminiError(error);
       res.status(formatted.status).json({ error: formatted.message });
     }
   });
