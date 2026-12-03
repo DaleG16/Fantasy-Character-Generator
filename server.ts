@@ -27,6 +27,27 @@ const CLASS_LORE_TONES: Record<string, string> = {
   Druid: 'primeval groves, seasonal cycles, storm-swept monoliths, and wild shapes',
 };
 
+const CLASS_VISUAL_HINTS: Record<string, string> = {
+  Mage: 'flowing arcane robes, glowing runic staff, swirling spell embers',
+  Rogue: 'dark fitted leather armor, shadowed cowl hood, twin curved daggers',
+  Warrior: 'battle-worn steel plate armor, fur-trimmed pauldrons, heavy broadsword',
+  Cleric: 'gilded ceremonial vestments, sun-emblem tabard, radiant golden mace',
+  Ranger: 'weathered forest cloak, studded leather jerkin, carved recurve bow',
+  Paladin: 'gleaming silver-and-gold plate armor, sacred tabard, ornate warhammer',
+  Necromancer: 'obsidian robes with bone talismans, skull-crowned staff, pale spectral mist',
+  Bard: 'embroidered velvet doublet, feathered cap, ornate wooden lute',
+  Warlock: 'dark high-collared mantle, floating glowing eldritch sigils, pact tome',
+  Druid: 'moss-and-bark layered tunic, antlered mantle, gnarled staff blooming with leaves',
+};
+
+const PORTRAIT_VARIATION_HINTS: string[] = [
+  'three-quarter bust pose, warm torchlight rim lighting, confident expression',
+  'front-facing heroic bust pose, cool moonlight highlights, fierce determined gaze',
+  'angled stance, dramatic violet and gold backlight, wind-swept cloak',
+  'slight profile turn, crisp chiaroscuro key light, calm stoic expression',
+  'dynamic low-angle bust framing, drifting glowing embers, intense focus',
+];
+
 // Varied narrative hooks so repeated clicks for the same character yield fresh origin stories.
 const BACKSTORY_ANGLE_VARIATIONS: string[] = [
   'Focus on a fateful artifact or omen that marked their turning point.',
@@ -57,6 +78,20 @@ export function buildBackstoryPrompt(
     'Write exactly one to two evocative sentences in third person.',
     'Return only the plain lore text with no title, no quotes, and no markdown.',
   ].join(' ');
+}
+
+export function buildFallbackPortraitPrompt(
+  character: CharacterInput,
+  variationIndex = 0,
+): string {
+  const gear =
+    CLASS_VISUAL_HINTS[character.characterClass] ??
+    'ornate fantasy adventurer attire and class weapon';
+  const lighting =
+    PORTRAIT_VARIATION_HINTS[
+      Math.abs(variationIndex) % PORTRAIT_VARIATION_HINTS.length
+    ];
+  return `Digital fantasy character portrait of ${character.name}, a ${character.characterClass}, wearing ${gear}, ${lighting}, dark atmospheric studio background, painterly detail, no text`;
 }
 
 function getGeminiClient(): GoogleGenAI | null {
@@ -92,9 +127,10 @@ function isRetryableError(error: unknown): boolean {
   );
 }
 
-async function generateBackstoryWithRetry(
+async function generateGeminiTextWithRetry(
   ai: GoogleGenAI,
   prompt: string,
+  systemInstruction: string,
 ): Promise<string | undefined> {
   const attempts: Array<{ model: string; thinkingLevel: ThinkingLevel; timeoutMs: number }> = [
     { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 20000 },
@@ -113,8 +149,7 @@ async function generateBackstoryWithRetry(
         contents: prompt,
         config: {
           abortSignal: controller.signal,
-          systemInstruction:
-            'You are a concise dark-fantasy archivist. Respond with exactly one to two evocative sentences of character origin lore, with no title or extra commentary.',
+          systemInstruction,
           thinkingConfig: {
             thinkingLevel,
           },
@@ -125,7 +160,7 @@ async function generateBackstoryWithRetry(
       lastError = error;
       const errObj = error as { name?: string; status?: number; message?: string };
       console.error(
-        `[backstory] attempt ${attempt + 1} (${model}) failed:`,
+        `[gemini] attempt ${attempt + 1} (${model}) failed:`,
         errObj?.status ?? 'no-status',
         errObj?.name ?? '',
         errObj?.message ?? error,
@@ -145,7 +180,6 @@ async function generateBackstoryWithRetry(
 function formatGeminiError(error: unknown): {
   status: number;
   message: string;
-  code: string;
 } {
   const errObj = error as { name?: string; status?: number; message?: string };
   const status = typeof errObj?.status === 'number' ? errObj.status : 500;
@@ -163,7 +197,6 @@ function formatGeminiError(error: unknown): {
   ) {
     return {
       status: 403,
-      code: 'AUTH_ERROR',
       message:
         'Your Gemini API key could not be authorized. Please add or check a valid free-tier GEMINI_API_KEY in Settings > Secrets.',
     };
@@ -172,7 +205,6 @@ function formatGeminiError(error: unknown): {
   if (status === 404 || upperMessage.includes('NOT_FOUND')) {
     return {
       status: 404,
-      code: 'MODEL_NOT_FOUND',
       message:
         'The backstory model could not be found. Please try again in a moment.',
     };
@@ -181,7 +213,6 @@ function formatGeminiError(error: unknown): {
   if (status === 429 || upperMessage.includes('RESOURCE_EXHAUSTED')) {
     return {
       status: 429,
-      code: 'RATE_LIMITED',
       message:
         'Backstory generation quota was temporarily exceeded. Please wait a moment or check your key in Settings > Secrets.',
     };
@@ -194,22 +225,205 @@ function formatGeminiError(error: unknown): {
   ) {
     return {
       status: 504,
-      code: 'TIMEOUT',
-      message:
-        'The archives took too long to respond. Please try again.',
+      message: 'The archives took too long to respond. Please try again.',
     };
   }
 
   return {
     status: 502,
-    code: `UPSTREAM_${status}`,
     message: 'Could not consult the archives right now. Please try again.',
   };
+}
+
+async function generatePortraitPromptText(
+  character: CharacterInput,
+  variation: number,
+): Promise<string> {
+  const fallback = buildFallbackPortraitPrompt(character, variation);
+  const ai = getGeminiClient();
+  if (!ai) {
+    return fallback;
+  }
+
+  const lightingHint =
+    PORTRAIT_VARIATION_HINTS[
+      Math.abs(variation) % PORTRAIT_VARIATION_HINTS.length
+    ];
+  const prompt = [
+    `Create a concise visual image generation prompt for a fantasy RPG character named ${character.name}, class: ${character.characterClass}.`,
+    `Include distinctive facial appearance, class-appropriate outfit and gear, ${lightingHint}, and digital fantasy character portrait style.`,
+    'Keep it to one vivid sentence under 55 words. Include "no text, centered bust portrait".',
+  ].join(' ');
+
+  try {
+    const generated = await generateGeminiTextWithRetry(
+      ai,
+      prompt,
+      'You write concise, vivid image-generation prompts for digital fantasy RPG character portraits. Return only the single plain-text prompt with no quotes, labels, or markdown.',
+    );
+    if (generated && generated.length >= 12) {
+      return generated.replace(/^["']|["']$/g, '').slice(0, 500);
+    }
+  } catch (error) {
+    console.warn('[portrait-prompt] Falling back to template prompt:', error);
+  }
+
+  return fallback;
 }
 
 async function startServer() {
   const app = express();
   app.use(express.json());
+
+  // Generates a concise visual portrait prompt with Gemini alongside character details.
+  app.post('/api/portrait-prompt', async (req: Request, res: Response) => {
+    const body = req.body as Partial<CharacterInput> & { variation?: unknown };
+    const name = typeof body?.name === 'string' ? body.name.trim() : '';
+    const characterClass =
+      typeof body?.characterClass === 'string' ? body.characterClass.trim() : '';
+    const variation =
+      typeof body?.variation === 'number' && Number.isFinite(body.variation)
+        ? Math.floor(body.variation)
+        : 0;
+
+    if (!name || !characterClass || name.length > 80 || characterClass.length > 40) {
+      res.status(400).json({ error: 'Valid character name and class are required.' });
+      return;
+    }
+
+    const portraitPrompt = await generatePortraitPromptText(
+      { name, characterClass },
+      variation,
+    );
+    res.json({ portraitPrompt });
+  });
+
+  // Server-side Cloudflare Workers AI route using @cf/black-forest-labs/flux-1-schnell.
+  app.post('/api/generate-portrait', async (req: Request, res: Response) => {
+    const body = req.body as {
+      prompt?: unknown;
+      name?: unknown;
+      characterClass?: unknown;
+      variation?: unknown;
+    };
+
+    const rawPrompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
+    const name = typeof body?.name === 'string' ? body.name.trim() : '';
+    const characterClass =
+      typeof body?.characterClass === 'string' ? body.characterClass.trim() : '';
+    const variation =
+      typeof body?.variation === 'number' && Number.isFinite(body.variation)
+        ? Math.floor(body.variation)
+        : 0;
+
+    let portraitPrompt = rawPrompt.slice(0, 600);
+    if (!portraitPrompt) {
+      if (!name || !characterClass || name.length > 80 || characterClass.length > 40) {
+        res.status(400).json({
+          error: 'A portrait prompt or valid character name and class are required.',
+        });
+        return;
+      }
+      portraitPrompt = await generatePortraitPromptText(
+        { name, characterClass },
+        variation,
+      );
+    }
+
+    const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+    const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
+
+    if (!accountId || !apiToken) {
+      res.status(503).json({
+        error:
+          'Cloudflare Workers AI credentials are missing. Add CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in Settings > Secrets to generate portraits.',
+      });
+      return;
+    }
+
+    if (!/^[a-zA-Z0-9_-]{8,64}$/.test(accountId)) {
+      res.status(500).json({
+        error:
+          'CLOUDFLARE_ACCOUNT_ID format is invalid. Please check it in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/black-forest-labs/flux-1-schnell`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45000);
+
+    try {
+      const cfResponse = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          prompt: portraitPrompt,
+          steps: 4,
+        }),
+        signal: controller.signal,
+      });
+
+      const data = (await cfResponse.json().catch(() => null)) as {
+        success?: boolean;
+        result?: { image?: string };
+        errors?: Array<{ message?: string }>;
+      } | null;
+
+      if (!cfResponse.ok) {
+        if (cfResponse.status === 401 || cfResponse.status === 403) {
+          res.status(403).json({
+            error:
+              'Cloudflare Workers AI authorization failed. Check CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in Settings > Secrets.',
+          });
+          return;
+        }
+        if (cfResponse.status === 429) {
+          res.status(429).json({
+            error:
+              'Cloudflare Workers AI rate limit reached. Please wait a moment and try again.',
+          });
+          return;
+        }
+        const upstreamError = data?.errors?.[0]?.message;
+        res.status(502).json({
+          error: upstreamError
+            ? `Portrait generation failed: ${upstreamError}`
+            : 'Could not generate portrait via Cloudflare Workers AI. Please try again.',
+        });
+        return;
+      }
+
+      const base64Image = data?.result?.image;
+      if (typeof base64Image !== 'string' || base64Image.length === 0) {
+        res.status(502).json({
+          error: 'Cloudflare Workers AI returned no portrait image. Please try again.',
+        });
+        return;
+      }
+
+      res.json({
+        imageUrl: `data:image/jpeg;base64,${base64Image}`,
+      });
+    } catch (error) {
+      const errObj = error as { name?: string; message?: string };
+      if (errObj?.name === 'AbortError') {
+        res.status(504).json({
+          error: 'Portrait generation timed out. Please try again.',
+        });
+        return;
+      }
+      console.error('[generate-portrait] Cloudflare request failed:', error);
+      res.status(502).json({
+        error: 'Could not reach Cloudflare Workers AI. Please try again.',
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
 
   // Free-tier Gemini text generation endpoint using gemini-4-hydrogen.
   app.post('/api/backstory', async (req: Request, res: Response) => {
@@ -239,7 +453,11 @@ async function startServer() {
     const prompt = buildBackstoryPrompt({ name, characterClass }, variation);
 
     try {
-      const backstory = await generateBackstoryWithRetry(ai, prompt);
+      const backstory = await generateGeminiTextWithRetry(
+        ai,
+        prompt,
+        'You are a concise dark-fantasy archivist. Respond with exactly one to two evocative sentences of character origin lore, with no title or extra commentary.',
+      );
       if (!backstory) {
         res.status(502).json({
           error: 'The archives returned no backstory. Please try again.',
