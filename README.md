@@ -14,7 +14,17 @@ A full-stack RPG character generator that pairs procedural hero crafting and **G
 
 **Fantasy-Character-Generator** (by **Dale Chris Menezes**) is an interactive single-page RPG character workbench styled after a candlelit alchemist's deck. With one click, it summons a hero with a session-unique name, one of 10 classic RPG classes, and class-weighted `Health`, `Mana`, and `Strength` attributes—while **Google Gemini** generates concise visual portrait prompts and atmospheric origin stories, and **Cloudflare Workers AI** (`@cf/black-forest-labs/flux-1-schnell`) renders custom character portraits in real time.
 
-<!-- ![App Screenshot](docs/screenshot.png) -->
+### Landing Page
+![App Screenshot](images/Landing_Page.png)
+
+### Character Generation
+![Character_Generation](images/Potrait_Generation.png)
+
+### Backstory Generation
+![Backstory_Generation](images/Backstory_Generation.png)
+
+### Deck saved
+![Saved Deck](images/Deck_Saved.png)
 
 ---
 
